@@ -233,11 +233,7 @@ if USE_CLOUDINARY:
             "BACKEND": "cloudinary_storage.storage.MediaCloudinaryStorage",
         },
         "staticfiles": {
-            "BACKEND": (
-                "whitenoise.storage.CompressedStaticFilesStorage"
-                if HAS_WHITENOISE
-                else "django.contrib.staticfiles.storage.StaticFilesStorage"
-            ),
+            "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
         },
     }
 elif HAS_WHITENOISE:
@@ -246,7 +242,7 @@ elif HAS_WHITENOISE:
             "BACKEND": "django.core.files.storage.FileSystemStorage",
         },
         "staticfiles": {
-            "BACKEND": "whitenoise.storage.CompressedStaticFilesStorage",
+            "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
         },
     }
 
