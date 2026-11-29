@@ -47,6 +47,8 @@ class CompanySettingsReadSerializer(serializers.ModelSerializer):
         if not obj.logo:
             return None
         url = obj.logo.url
+        if url.startswith(("http://", "https://")):
+            return url
         request = self.context.get("request")
         if request is not None:
             return request.build_absolute_uri(url)
