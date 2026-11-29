@@ -234,8 +234,13 @@ def render_invoice_pdf(invoice: Invoice) -> bytes:
                             cand = os.path.join(settings.MEDIA_ROOT, str(cs.logo))
                             if os.path.exists(cand):
                                 logo_path = cand
+                            elif hasattr(cs.logo, "url") and cs.logo.url:
+                                logo_path = cs.logo.url
                     except Exception:
-                        logo_path = None
+                        try:
+                            logo_path = cs.logo.url if hasattr(cs.logo, "url") else None
+                        except Exception:
+                            logo_path = None
         except Exception:
             biz = {}
 
@@ -254,6 +259,8 @@ def render_invoice_pdf(invoice: Invoice) -> bytes:
             cand = os.path.join(settings.MEDIA_ROOT, biz["logo"])
             if os.path.exists(cand):
                 logo_path = cand
+            elif str(biz["logo"]).startswith(("http://", "https://")):
+                logo_path = biz["logo"]
 
     # Look for seal and signature images
     seal_path = _find_image_path(
