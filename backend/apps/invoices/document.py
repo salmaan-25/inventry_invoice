@@ -11,8 +11,8 @@ with the item table's header repeated.
 Template: apps/invoices/templates/invoices/invoice.html
 """
 
+import base64
 import os
-import tempfile
 import urllib.request
 from decimal import Decimal
 from io import BytesIO
@@ -23,27 +23,94 @@ from django.template.loader import render_to_string
 from apps.common.constants import gst_state_code
 from apps.invoices.models import Invoice
 
-# Track temp files created during a PDF render so we can clean them up
-_temp_files_to_cleanup: list[str] = []
 
-
-def _fetch_remote_image_to_temp(url: str) -> str | None:
+def _image_to_data_uri(source) -> str | None:
     """
-    Download a remote image (Cloudinary / https://) to a temp file.
-    Returns the local temp-file path, or None on failure.
+    Convert an image from any source into a base64 data URI (data:image/png;base64,...).
+    Works for:
+      - Cloudinary / remote https:// or http:// URLs
+      - Django ImageFieldFile / FieldFile (via .url or .open())
+      - Local filesystem paths (absolute or MEDIA_ROOT)
+      - Static assets in apps/invoices/static/company/
+    Using base64 data URIs completely bypasses xhtml2pdf's path security policy
+    which blocks images loaded from outside settings.BASE_DIR (such as /tmp).
     """
-    try:
-        suffix = os.path.splitext(url.split("?")[0])[-1] or ".png"
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            req = urllib.request.Request(
-                url, headers={"User-Agent": "Mozilla/5.0"}
-            )
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                tmp.write(resp.read())
-            _temp_files_to_cleanup.append(tmp.name)
-            return tmp.name
-    except Exception:
+    if not source:
         return None
+    if isinstance(source, str) and source.startswith("data:image/"):
+        return source
+
+    raw_bytes = None
+
+    # 1. Remote HTTP/HTTPS URL
+    if isinstance(source, str) and source.startswith(("http://", "https://")):
+        try:
+            req = urllib.request.Request(source, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw_bytes = resp.read()
+        except Exception:
+            raw_bytes = None
+
+    # 2. FieldFile with remote URL
+    if raw_bytes is None and hasattr(source, "url"):
+        try:
+            url = source.url
+            if url and url.startswith(("http://", "https://")):
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    raw_bytes = resp.read()
+        except Exception:
+            pass
+
+    # 3. FieldFile open()
+    if raw_bytes is None and hasattr(source, "open"):
+        try:
+            with source.open("rb") as f:
+                raw_bytes = f.read()
+        except Exception:
+            pass
+
+    # 4. Local filesystem candidates
+    if raw_bytes is None and isinstance(source, str):
+        candidates = [
+            source if os.path.isabs(source) else None,
+            os.path.join(settings.MEDIA_ROOT, source),
+            os.path.join(settings.BASE_DIR, "apps", "invoices", "static", "company", os.path.basename(source)),
+            os.path.join(settings.BASE_DIR, "apps", "invoices", "static", "company", "logo.png"),
+        ]
+        for cand in candidates:
+            if cand and os.path.exists(cand) and os.path.isfile(cand):
+                try:
+                    with open(cand, "rb") as f:
+                        raw_bytes = f.read()
+                    break
+                except Exception:
+                    pass
+
+    # 5. Last resort fallback for logo
+    if raw_bytes is None:
+        fallback = os.path.join(
+            settings.BASE_DIR, "apps", "invoices", "static", "company", "logo.png"
+        )
+        if os.path.exists(fallback):
+            try:
+                with open(fallback, "rb") as f:
+                    raw_bytes = f.read()
+            except Exception:
+                pass
+
+    if not raw_bytes:
+        return None
+
+    try:
+        from PIL import Image
+        with Image.open(BytesIO(raw_bytes)) as im:
+            fmt = (im.format or "PNG").lower()
+    except Exception:
+        fmt = "png"
+
+    b64 = base64.b64encode(raw_bytes).decode("ascii")
+    return f"data:image/{fmt};base64,{b64}"
 
 
 def _amount_in_words(amount) -> str:
@@ -165,16 +232,14 @@ def format_indian_currency(val, decimals: int = 2) -> str:
 def pisa_link_callback(uri, rel):
     """
     Convert HTML URIs to absolute system paths so xhtml2pdf can access media/static.
-    For remote https:// URLs (Cloudinary, etc.) we download to a temp file so that
-    xhtml2pdf — which only reads local files — can embed them in the PDF.
+    Data URIs are passed through directly.
     """
+    if uri.startswith("data:"):
+        return uri
     if uri.startswith(settings.MEDIA_URL):
         return os.path.join(settings.MEDIA_ROOT, uri.replace(settings.MEDIA_URL, ""))
     if uri.startswith(settings.STATIC_URL):
         return os.path.join(settings.STATIC_ROOT, uri.replace(settings.STATIC_URL, ""))
-    if uri.startswith(("http://", "https://")):
-        local = _fetch_remote_image_to_temp(uri)
-        return local if local else uri
     return uri
 
 
@@ -205,13 +270,22 @@ def _find_image_path(*candidates) -> str | None:
     return None
 
 
-def _fit_logo_size(path: str, max_width: int = 86, max_height: int = 86) -> tuple[int, int]:
+def _fit_logo_size(path_or_uri: str, max_width: int = 86, max_height: int = 86) -> tuple[int, int]:
     """Return display dimensions for a logo, preserving its aspect ratio."""
     try:
         from PIL import Image
 
-        with Image.open(path) as image:
-            width, height = image.size
+        if path_or_uri.startswith("data:"):
+            _, b64_data = path_or_uri.split(",", 1)
+            raw = base64.b64decode(b64_data)
+            with Image.open(BytesIO(raw)) as image:
+                width, height = image.size
+        elif os.path.exists(path_or_uri):
+            with Image.open(path_or_uri) as image:
+                width, height = image.size
+        else:
+            return max_width, max_height
+
         if not width or not height:
             return max_width, max_height
         scale = min(max_width / width, max_height / height)
@@ -270,28 +344,7 @@ def render_invoice_pdf(invoice: Invoice) -> bytes:
                     "bank_ifsc": cs.bank_ifsc,
                 }
                 if cs.logo:
-                    try:
-                        if hasattr(cs.logo, "path") and os.path.exists(cs.logo.path):
-                            logo_path = cs.logo.path
-                        else:
-                            cand = os.path.join(settings.MEDIA_ROOT, str(cs.logo))
-                            if os.path.exists(cand):
-                                logo_path = cand
-                            elif hasattr(cs.logo, "url") and cs.logo.url:
-                                url = cs.logo.url
-                                if url.startswith(("http://", "https://")):
-                                    logo_path = _fetch_remote_image_to_temp(url)
-                                else:
-                                    logo_path = url
-                    except Exception:
-                        try:
-                            url = cs.logo.url if hasattr(cs.logo, "url") else None
-                            if url and url.startswith(("http://", "https://")):
-                                logo_path = _fetch_remote_image_to_temp(url)
-                            else:
-                                logo_path = url
-                        except Exception:
-                            logo_path = None
+                    logo_path = _image_to_data_uri(cs.logo)
         except Exception:
             biz = {}
 
@@ -304,25 +357,36 @@ def render_invoice_pdf(invoice: Invoice) -> bytes:
             "billing_address": customer.billing_address,
         }
     else:
-        biz = invoice.business_snapshot or {}
+        biz = dict(invoice.business_snapshot or {})
         cust_data = invoice.customer_snapshot or {}
-        if biz.get("logo"):
-            cand = os.path.join(settings.MEDIA_ROOT, biz["logo"])
-            if os.path.exists(cand):
-                logo_path = cand
-            elif str(biz["logo"]).startswith(("http://", "https://")):
-                logo_path = _fetch_remote_image_to_temp(biz["logo"])
-            else:
-                # Could be a Cloudinary public_id — build the URL and download it
-                from apps.company.models import CompanySettings
-                try:
-                    cs = CompanySettings.objects.first()
-                    if cs and cs.logo:
-                        url = cs.logo.url
-                        if url and url.startswith(("http://", "https://")):
-                            logo_path = _fetch_remote_image_to_temp(url)
-                except Exception:
-                    pass
+
+        # Fallback to current CompanySettings for any bank details missing from old snapshots
+        if not biz.get("bank_holder_name") or not biz.get("bank_account_no"):
+            from apps.company.models import CompanySettings
+            try:
+                cs = CompanySettings.objects.first()
+                if cs:
+                    if not biz.get("bank_holder_name") and cs.bank_holder_name:
+                        biz["bank_holder_name"] = cs.bank_holder_name
+                    if not biz.get("bank_name") and cs.bank_name:
+                        biz["bank_name"] = cs.bank_name
+                    if not biz.get("bank_account_no") and cs.bank_account_no:
+                        biz["bank_account_no"] = cs.bank_account_no
+                    if not biz.get("bank_ifsc") and cs.bank_ifsc:
+                        biz["bank_ifsc"] = cs.bank_ifsc
+            except Exception:
+                pass
+
+        # Resolve logo: try snapshot logo first, then CompanySettings logo
+        logo_path = _image_to_data_uri(biz.get("logo"))
+        if not logo_path:
+            from apps.company.models import CompanySettings
+            try:
+                cs = CompanySettings.objects.first()
+                if cs and cs.logo:
+                    logo_path = _image_to_data_uri(cs.logo)
+            except Exception:
+                pass
 
     # Look for seal and signature images
     seal_path = _find_image_path(
@@ -611,13 +675,4 @@ def render_invoice_pdf(invoice: Invoice) -> bytes:
     from xhtml2pdf import pisa
     pdf_buffer = BytesIO()
     pisa.CreatePDF(html, dest=pdf_buffer, link_callback=pisa_link_callback)
-
-    # Clean up any temp files created during this render (downloaded Cloudinary images)
-    for tmp_path in _temp_files_to_cleanup[:]:
-        try:
-            os.unlink(tmp_path)
-        except Exception:
-            pass
-    _temp_files_to_cleanup.clear()
-
     return pdf_buffer.getvalue()
