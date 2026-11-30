@@ -264,7 +264,9 @@
               <div class="party-head bold">Buyer (Bill to)</div>
               <div class="buyer-name">{{ cust.name }}</div>
               {% if cust.billing_address %}<div>{{ cust.billing_address|linebreaksbr }}</div>{% endif %}
+              {% if is_gst %}
               <div>GSTIN/UIN : <strong>{{ cust.gstin|default:"" }}</strong></div>
+              {% endif %}
               <div>State Name : {{ cust.state|default:"" }} , Code : {{ cust_state_code }}</div>
               {% if cust.phone %}<div>Contact : {{ cust.phone }}</div>{% endif %}
             </td>
