@@ -12,6 +12,8 @@ Template: apps/invoices/templates/invoices/invoice.html
 """
 
 import os
+import tempfile
+import urllib.request
 from decimal import Decimal
 from io import BytesIO
 
@@ -20,6 +22,28 @@ from django.template.loader import render_to_string
 
 from apps.common.constants import gst_state_code
 from apps.invoices.models import Invoice
+
+# Track temp files created during a PDF render so we can clean them up
+_temp_files_to_cleanup: list[str] = []
+
+
+def _fetch_remote_image_to_temp(url: str) -> str | None:
+    """
+    Download a remote image (Cloudinary / https://) to a temp file.
+    Returns the local temp-file path, or None on failure.
+    """
+    try:
+        suffix = os.path.splitext(url.split("?")[0])[-1] or ".png"
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "Mozilla/5.0"}
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                tmp.write(resp.read())
+            _temp_files_to_cleanup.append(tmp.name)
+            return tmp.name
+    except Exception:
+        return None
 
 
 def _amount_in_words(amount) -> str:
@@ -139,26 +163,45 @@ def format_indian_currency(val, decimals: int = 2) -> str:
 
 
 def pisa_link_callback(uri, rel):
-    """Convert HTML URIs to absolute system paths so xhtml2pdf can access media/static."""
+    """
+    Convert HTML URIs to absolute system paths so xhtml2pdf can access media/static.
+    For remote https:// URLs (Cloudinary, etc.) we download to a temp file so that
+    xhtml2pdf — which only reads local files — can embed them in the PDF.
+    """
     if uri.startswith(settings.MEDIA_URL):
-        path = os.path.join(settings.MEDIA_ROOT, uri.replace(settings.MEDIA_URL, ""))
-    elif uri.startswith(settings.STATIC_URL):
-        path = os.path.join(settings.STATIC_ROOT, uri.replace(settings.STATIC_URL, ""))
-    else:
-        path = uri
-    return path
+        return os.path.join(settings.MEDIA_ROOT, uri.replace(settings.MEDIA_URL, ""))
+    if uri.startswith(settings.STATIC_URL):
+        return os.path.join(settings.STATIC_ROOT, uri.replace(settings.STATIC_URL, ""))
+    if uri.startswith(("http://", "https://")):
+        local = _fetch_remote_image_to_temp(uri)
+        return local if local else uri
+    return uri
 
 
 def _find_image_path(*candidates) -> str | None:
-    """Find the first existing absolute filesystem path among candidate paths/filenames."""
+    """
+    Find the first existing absolute filesystem path among candidate paths/filenames.
+    Searches MEDIA_ROOT first, then the bundled invoices static directory
+    (apps/invoices/static/company/) which is committed to git and survives
+    server restarts on ephemeral-disk hosts like Render.
+    """
+    static_company_dir = os.path.join(
+        settings.BASE_DIR, "apps", "invoices", "static", "company"
+    )
     for cand in candidates:
         if not cand:
             continue
         if os.path.isabs(cand) and os.path.exists(cand):
             return cand
+        # Check MEDIA_ROOT (works locally; not reliable on Render ephemeral disk)
         rel = os.path.join(settings.MEDIA_ROOT, cand)
         if os.path.exists(rel):
             return rel
+        # Check bundled static directory (committed to git → always available)
+        basename = os.path.basename(cand)
+        static_cand = os.path.join(static_company_dir, basename)
+        if os.path.exists(static_cand):
+            return static_cand
     return None
 
 
@@ -235,10 +278,18 @@ def render_invoice_pdf(invoice: Invoice) -> bytes:
                             if os.path.exists(cand):
                                 logo_path = cand
                             elif hasattr(cs.logo, "url") and cs.logo.url:
-                                logo_path = cs.logo.url
+                                url = cs.logo.url
+                                if url.startswith(("http://", "https://")):
+                                    logo_path = _fetch_remote_image_to_temp(url)
+                                else:
+                                    logo_path = url
                     except Exception:
                         try:
-                            logo_path = cs.logo.url if hasattr(cs.logo, "url") else None
+                            url = cs.logo.url if hasattr(cs.logo, "url") else None
+                            if url and url.startswith(("http://", "https://")):
+                                logo_path = _fetch_remote_image_to_temp(url)
+                            else:
+                                logo_path = url
                         except Exception:
                             logo_path = None
         except Exception:
@@ -260,7 +311,18 @@ def render_invoice_pdf(invoice: Invoice) -> bytes:
             if os.path.exists(cand):
                 logo_path = cand
             elif str(biz["logo"]).startswith(("http://", "https://")):
-                logo_path = biz["logo"]
+                logo_path = _fetch_remote_image_to_temp(biz["logo"])
+            else:
+                # Could be a Cloudinary public_id — build the URL and download it
+                from apps.company.models import CompanySettings
+                try:
+                    cs = CompanySettings.objects.first()
+                    if cs and cs.logo:
+                        url = cs.logo.url
+                        if url and url.startswith(("http://", "https://")):
+                            logo_path = _fetch_remote_image_to_temp(url)
+                except Exception:
+                    pass
 
     # Look for seal and signature images
     seal_path = _find_image_path(
@@ -549,4 +611,13 @@ def render_invoice_pdf(invoice: Invoice) -> bytes:
     from xhtml2pdf import pisa
     pdf_buffer = BytesIO()
     pisa.CreatePDF(html, dest=pdf_buffer, link_callback=pisa_link_callback)
+
+    # Clean up any temp files created during this render (downloaded Cloudinary images)
+    for tmp_path in _temp_files_to_cleanup[:]:
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
+    _temp_files_to_cleanup.clear()
+
     return pdf_buffer.getvalue()
