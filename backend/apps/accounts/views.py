@@ -118,14 +118,64 @@ class LoginView(APIView):
         serializer = LoginSerializer(data=request.data, context={"request": request})
         try:
             serializer.is_valid(raise_exception=True)
-        except ValidationError:
-            record_failed_login(request, username)
-            raise
+        except ValidationError as exc:
+            lock_info = record_failed_login(request, username)
+            return self._failed_login_response(exc, lock_info)
 
         user = serializer.validated_data["user"]
         clear_login_failures(request, username)
         login_user(request, user)
         return Response(UserReadSerializer(user).data, status=status.HTTP_200_OK)
+
+    @staticmethod
+    def _failed_login_response(exc: ValidationError, lock_info: dict) -> Response:
+        detail = exc.detail
+        fields: dict = {}
+        base_message = "Invalid credentials. Please try again."
+
+        if isinstance(detail, dict):
+            for field, messages in detail.items():
+                fields[field] = [
+                    str(m)
+                    for m in (messages if isinstance(messages, list) else [messages])
+                ]
+            first_messages = next(iter(fields.values()), [])
+            if first_messages:
+                base_message = first_messages[0]
+        elif isinstance(detail, list):
+            non_field = [str(m) for m in detail]
+            fields["non_field_errors"] = non_field
+            if non_field:
+                base_message = non_field[0]
+        else:
+            base_message = str(detail)
+
+        remaining = int(lock_info["remaining_attempts"])
+        max_attempts = int(lock_info["max_attempts"])
+        freeze_seconds = int(lock_info["freeze_seconds"])
+
+        if lock_info["is_locked"]:
+            freeze_mins = max(1, round(freeze_seconds / 60))
+            message = (
+                f"{base_message} Login is now frozen for "
+                f"{freeze_mins} minutes due to too many failed attempts."
+            )
+        else:
+            unit = "attempt" if remaining == 1 else "attempts"
+            message = f"{base_message} {remaining} {unit} remaining before login freezes."
+
+        return Response(
+            {
+                "code": "VALIDATION_ERROR",
+                "message": message,
+                "fields": fields,
+                "details": [],
+                "remaining_attempts": remaining,
+                "max_attempts": max_attempts,
+                "freeze_seconds": freeze_seconds,
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
 
 # ---------------------------------------------------------------------------

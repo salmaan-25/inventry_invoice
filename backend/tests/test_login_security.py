@@ -83,9 +83,19 @@ def test_five_failures_freeze_api_login_and_leave_admin_unfrozen(
         lambda **kwargs: alerts.append(kwargs),
     )
 
-    for _ in range(5):
+    for idx in range(5):
         resp = _attempt_login(anon_client, "alice", "wrong-attempt")
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
+        data = resp.json()
+        expected_remaining = 4 - idx
+        assert data["remaining_attempts"] == expected_remaining
+        assert data["max_attempts"] == 5
+        if expected_remaining > 0:
+            assert data["freeze_seconds"] == 0
+            assert f"{expected_remaining} attempt" in data["message"]
+        else:
+            assert data["freeze_seconds"] == 300
+            assert "frozen" in data["message"].lower()
 
     # Triggered 1 alert email on the 5th failure.
     assert len(alerts) == 1
