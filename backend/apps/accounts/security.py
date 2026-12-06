@@ -173,10 +173,13 @@ def _increment_counter(key: str, window_seconds: int) -> int:
         return 0
 
 
-def record_failed_login(request, username: str | None) -> None:
+def record_failed_login(request, username: str | None) -> dict[str, int | bool]:
     """
     Increment failed-attempt counters and trigger the 5-minute freeze + email
     alert once `LOGIN_MAX_FAILED_ATTEMPTS` is reached.
+
+    Returns a summary dict with `attempts_used`, `max_attempts`,
+    `remaining_attempts`, `is_locked`, and `freeze_seconds`.
     """
     ip_address = get_client_ip(request)
     norm_user = _normalized_username(username)
@@ -195,8 +198,16 @@ def record_failed_login(request, username: str | None) -> None:
     )
 
     peak_count = max(ip_count, user_count)
+    remaining = max(0, max_attempts - peak_count)
+
     if peak_count < max_attempts:
-        return
+        return {
+            "attempts_used": peak_count,
+            "max_attempts": max_attempts,
+            "remaining_attempts": remaining,
+            "is_locked": False,
+            "freeze_seconds": 0,
+        }
 
     freeze_seconds = _freeze_seconds()
     now = time.time()
@@ -239,6 +250,14 @@ def record_failed_login(request, username: str | None) -> None:
             unlock_at_ist=unlock_ist.strftime("%d-%b-%Y %I:%M:%S %p IST"),
             global_freeze=_global_freeze_enabled(),
         )
+
+    return {
+        "attempts_used": peak_count,
+        "max_attempts": max_attempts,
+        "remaining_attempts": 0,
+        "is_locked": True,
+        "freeze_seconds": freeze_seconds,
+    }
 
 
 def clear_login_failures(request, username: str | None) -> None:
