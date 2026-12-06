@@ -13,6 +13,7 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.common.cache import cached_get
 from apps.common.permissions import IsAdmin, IsAdminOrStaff
 from apps.company.serializers import (
     CompanySettingsReadSerializer,
@@ -25,6 +26,7 @@ class CompanySettingsView(APIView):
     """Read or update the single business settings record."""
 
     parser_classes = [MultiPartParser, FormParser, JSONParser]
+    CACHE_TTL = 3600
 
     def get_permissions(self):
         # Reading is allowed to every signed-in user (documents need the
@@ -38,12 +40,20 @@ class CompanySettingsView(APIView):
         responses=CompanySettingsReadSerializer,
     )
     def get(self, request, *args, **kwargs):
-        company_settings = get_company_settings()
-        serializer = CompanySettingsReadSerializer(
-            company_settings,
-            context={"request": request},
+        # Include the origin so a locally-hosted media logo resolves to the
+        # right absolute URL. Updates bump the "company" namespace, so a saved
+        # setting or replacement logo is visible immediately.
+        origin = f"{request.scheme}://{request.get_host()}"
+        data = cached_get(
+            ["company"],
+            f"company_settings:{origin}",
+            self.CACHE_TTL,
+            lambda: CompanySettingsReadSerializer(
+                get_company_settings(),
+                context={"request": request},
+            ).data,
         )
-        return Response(serializer.data)
+        return Response(data)
 
     @extend_schema(
         tags=["Settings"],

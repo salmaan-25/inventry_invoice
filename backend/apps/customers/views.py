@@ -20,6 +20,7 @@ from rest_framework.generics import ListCreateAPIView, RetrieveUpdateAPIView
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.common.cache import cached_get, list_cache_suffix
 from apps.common.constants import InvoiceStatus
 from apps.common.decimals import format_money
 from apps.common.pagination import StandardPagination
@@ -47,6 +48,22 @@ class CustomerListCreateView(ListCreateAPIView):
     serializer_class = CustomerSerializer
     permission_classes = [IsAdminOrStaff]
     pagination_class = StandardPagination
+    CACHE_TTL = 180
+
+    def list(self, request, *args, **kwargs):
+        data = cached_get(
+            ["customers"],
+            list_cache_suffix(request),
+            self.CACHE_TTL,
+            lambda: self._list_payload(request),
+        )
+        return Response(data)
+
+    def _list_payload(self, request):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        serializer = self.get_serializer(page, many=True)
+        return self.get_paginated_response(serializer.data).data
 
     def get_queryset(self):
         qs = Customer.objects.order_by("name")

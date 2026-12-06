@@ -24,6 +24,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from rest_framework.exceptions import ValidationError
 
+from apps.common.cache import bump_namespaces
 from apps.common.constants import InvoiceStatus
 from apps.common.decimals import format_money
 from apps.common.exceptions import OverAllocationError
@@ -199,5 +200,9 @@ def create_payment(validated_data: dict, user) -> Tuple[Payment, bool]:
         sync_payment_record_income(payment)
     except Exception as e:
         logger.warning("Failed to sync payment %d to other income: %s", payment.id, e)
+
+    # PaymentAllocation rows are bulk-created (no post_save signal), so the
+    # invoice/customer/dashboard caches are invalidated explicitly.
+    bump_namespaces("dashboard", "invoices", "customers", "payments")
 
     return payment, True

@@ -56,6 +56,13 @@ class Customer(models.Model):
         ordering = ["name"]
         verbose_name = "Customer"
         verbose_name_plural = "Customers"
+        indexes = [
+            models.Index(
+                fields=["is_active", "name"],
+                name="cust_active_name_idx",
+            ),
+            models.Index(fields=["name"], name="cust_name_idx"),
+        ]
 
     def __str__(self) -> str:
         return f"{self.code} - {self.name}"

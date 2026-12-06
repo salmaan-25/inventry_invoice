@@ -15,6 +15,7 @@ from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.common.cache import cached_get, list_cache_suffix
 from apps.common.dates import parse_date_range
 from apps.common.pagination import StandardPagination
 from apps.common.permissions import IsAdminOrStaff
@@ -47,8 +48,18 @@ class DeliveryChallanListCreateView(APIView):
     """
 
     permission_classes = [IsAdminOrStaff]
+    CACHE_TTL = 180
 
     def get(self, request):
+        data = cached_get(
+            ["delivery"],
+            list_cache_suffix(request),
+            self.CACHE_TTL,
+            lambda: self._list_payload(request),
+        )
+        return Response(data)
+
+    def _list_payload(self, request):
         qs = (
             DeliveryChallan.objects.select_related(
                 "invoice__customer", "created_by"
@@ -84,7 +95,7 @@ class DeliveryChallanListCreateView(APIView):
         paginator = StandardPagination()
         page = paginator.paginate_queryset(qs, request)
         serializer = DeliveryChallanListSerializer(page, many=True)
-        return paginator.get_paginated_response(serializer.data)
+        return paginator.get_paginated_response(serializer.data).data
 
     def post(self, request):
         serializer = DeliveryChallanCreateSerializer(data=request.data)

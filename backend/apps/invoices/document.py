@@ -18,8 +18,10 @@ from decimal import Decimal
 from io import BytesIO
 
 from django.conf import settings
+from django.core.cache import cache
 from django.template.loader import render_to_string
 
+from apps.common.cache import get_version_token
 from apps.common.constants import gst_state_code
 from apps.invoices.models import Invoice
 
@@ -39,6 +41,23 @@ def _image_to_data_uri(source) -> str | None:
         return None
     if isinstance(source, str) and source.startswith("data:image/"):
         return source
+
+    # Cache the encoded logo. Cloudinary fetches are the slowest part of PDF
+    # rendering. The key embeds the company version plus the file identity, so
+    # replacing the logo produces a new key immediately.
+    cache_key = None
+    identity = getattr(source, "name", None) or (
+        source if isinstance(source, str) else None
+    )
+    if identity:
+        try:
+            token = get_version_token(["company"])
+            cache_key = f"logo_data_uri:{token}:{identity}"
+            cached = cache.get(cache_key)
+            if cached:
+                return cached
+        except Exception:
+            cache_key = None
 
     raw_bytes = None
 
@@ -110,7 +129,13 @@ def _image_to_data_uri(source) -> str | None:
         fmt = "png"
 
     b64 = base64.b64encode(raw_bytes).decode("ascii")
-    return f"data:image/{fmt};base64,{b64}"
+    data_uri = f"data:image/{fmt};base64,{b64}"
+    if cache_key:
+        try:
+            cache.set(cache_key, data_uri, timeout=3600)
+        except Exception:
+            pass
+    return data_uri
 
 
 def _amount_in_words(amount) -> str:

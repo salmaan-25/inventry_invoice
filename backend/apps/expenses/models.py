@@ -62,6 +62,9 @@ class Expense(models.Model):
         ordering = ["-date", "-id"]
         verbose_name = "Expense"
         verbose_name_plural = "Expenses"
+        indexes = [
+            models.Index(fields=["-date", "-id"], name="expense_date_id_idx"),
+        ]
 
     def __str__(self) -> str:
         return f"Expense {self.id}: {self.category.name} — {format_money(self.amount)}"

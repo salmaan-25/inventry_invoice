@@ -24,6 +24,7 @@ from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.common.cache import cached_get, list_cache_suffix
 from apps.common.dates import parse_date_range
 from apps.common.exceptions import InvalidDateRangeError
 from apps.common.pagination import StandardPagination
@@ -43,11 +44,18 @@ class IncomeCategoryListCreateView(APIView):
     POST /api/income-categories/  — create category (admin only)"""
 
     permission_classes = [IsAdminOrStaff]
+    CACHE_TTL = 3600
 
     def get(self, request):
-        qs = IncomeCategory.objects.order_by("name")
-        serializer = IncomeCategorySerializer(qs, many=True)
-        return Response(serializer.data)
+        data = cached_get(
+            ["other_income"],
+            "income_categories",
+            self.CACHE_TTL,
+            lambda: IncomeCategorySerializer(
+                IncomeCategory.objects.order_by("name"), many=True
+            ).data,
+        )
+        return Response(data)
 
     def post(self, request):
         serializer = IncomeCategorySerializer(data=request.data)
@@ -69,8 +77,18 @@ class OtherIncomeListCreateView(APIView):
 
     permission_classes = [IsAdminOrStaff]
     pagination_class = StandardPagination
+    CACHE_TTL = 180
 
     def get(self, request):
+        data = cached_get(
+            ["other_income"],
+            list_cache_suffix(request),
+            self.CACHE_TTL,
+            lambda: self._list_payload(request),
+        )
+        return Response(data)
+
+    def _list_payload(self, request):
         qs = OtherIncome.objects.select_related("category", "recorded_by").order_by(
             "-date", "-id"
         )
@@ -111,7 +129,7 @@ class OtherIncomeListCreateView(APIView):
         serializer = OtherIncomeListSerializer(page, many=True)
         response = paginator.get_paginated_response(serializer.data)
         response.data["total_amount"] = str(total_amount)
-        return response
+        return response.data
 
     @transaction.atomic
     def post(self, request):

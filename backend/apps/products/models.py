@@ -105,6 +105,13 @@ class Product(models.Model):
         ordering = ["name", "id"]
         verbose_name = "Product"
         verbose_name_plural = "Products"
+        indexes = [
+            models.Index(
+                fields=["is_active", "item_type", "name"],
+                name="prod_active_type_name_idx",
+            ),
+            models.Index(fields=["name"], name="prod_name_idx"),
+        ]
         constraints = [
             models.CheckConstraint(
                 check=Q(item_type__in=ItemType.values),

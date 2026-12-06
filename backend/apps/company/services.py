@@ -10,6 +10,7 @@ from typing import Any
 from django.db import transaction
 
 from apps.accounts.models import User
+from apps.common.cache import bump_namespaces
 from apps.company.models import CompanySettings
 
 SINGLETON_DEFAULTS = {
@@ -55,5 +56,8 @@ def update_company_settings(
 
         company_settings.updated_by = user
         company_settings.save()
+
+    # The saved settings (and any cached logo data URI) must be refreshed.
+    bump_namespaces("company")
 
     return company_settings

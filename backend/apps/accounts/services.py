@@ -54,10 +54,22 @@ def deactivate_user_sessions(user: User) -> None:
 
 
 def _clear_user_sessions(user: User) -> None:
-    """Remove all Django database sessions owned by this user."""
-    from django.contrib.sessions.backends.db import SessionStore
+    """
+    Remove all sessions owned by this user through the configured backend.
+
+    Using the configured ``SessionStore`` (instead of deleting ORM rows
+    directly) is important for ``cached_db`` sessions: deleting only the
+    database row would leave the session alive in Redis until it expires.
+    The database table still holds cached_db sessions, so iterating it works
+    for both the ``db`` and ``cached_db`` backends.
+    """
+    import importlib
+
+    from django.conf import settings
     from django.contrib.sessions.models import Session
     from django.utils import timezone
+
+    SessionStore = importlib.import_module(settings.SESSION_ENGINE).SessionStore
 
     # Walk active sessions and delete those that belong to this user.
     # This is O(n) on active sessions — acceptable for a small-team app.
@@ -68,4 +80,8 @@ def _clear_user_sessions(user: User) -> None:
         except Exception:
             continue
         if str(data.get("_auth_user_id")) == str(user.pk):
-            session.delete()
+            try:
+                SessionStore(session_key=session.session_key).delete()
+            except Exception:
+                # Never leave a user logged in because of a cache hiccup.
+                session.delete()
