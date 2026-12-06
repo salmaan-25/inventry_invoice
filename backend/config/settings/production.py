@@ -23,6 +23,7 @@ if "DB_CONN_MAX_AGE" not in os.environ:
 SECRET_KEY = os.environ["SECRET_KEY"]
 
 # Production security headers.
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SECURE_BROWSER_XSS_FILTER = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = "DENY"
@@ -36,6 +37,41 @@ CSRF_COOKIE_SECURE = True     # noqa: F405
 # SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 # SECURE_HSTS_PRELOAD = True
 
-# API docs are disabled in production. Remove this override to re-enable
-# with authentication once the deployment is stable.
-SPECTACULAR_SETTINGS["SERVE_PUBLIC"] = False  # noqa: F405
+# Restrict CORS & CSRF strictly to explicit origins in production (no wildcard
+# *.netlify.app / *.onrender.com / *.vercel.app regexes).
+_prod_cors_env = os.environ.get("CORS_ALLOWED_ORIGINS", "")
+_prod_csrf_env = os.environ.get("CSRF_TRUSTED_ORIGINS", "")
+
+CORS_ALLOWED_ORIGIN_REGEXES = []
+CORS_ALLOWED_ORIGINS = [
+    o.strip()
+    for o in [
+        "https://anifatraderserp.netlify.app",
+        "https://inventry-invoice.onrender.com",
+        *([x for x in _prod_cors_env.split(",") if x.strip()]),
+    ]
+    if o.strip()
+]
+CSRF_TRUSTED_ORIGINS = [
+    o.strip()
+    for o in [
+        "https://anifatraderserp.netlify.app",
+        "https://inventry-invoice.onrender.com",
+        *([x for x in _prod_csrf_env.split(",") if x.strip()]),
+        *([x for x in _prod_cors_env.split(",") if x.strip()]),
+    ]
+    if o.strip()
+]
+
+# Behind Render's TLS reverse proxy, trust 1 proxy hop for client IP detection.
+REST_FRAMEWORK = {  # noqa: F405
+    **REST_FRAMEWORK,  # noqa: F405
+    "NUM_PROXIES": int(os.environ.get("NUM_PROXIES", "1")),
+}
+
+# Require Admin authentication for OpenAPI schema & Swagger UI in production.
+SPECTACULAR_SETTINGS = {  # noqa: F405
+    **SPECTACULAR_SETTINGS,  # noqa: F405
+    "SERVE_PUBLIC": False,
+    "SERVE_PERMISSIONS": ["apps.common.permissions.IsAdmin"],
+}
