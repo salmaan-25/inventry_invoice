@@ -9,11 +9,10 @@ Covers:
 4. Reaching 5 failures dispatches exactly 1 deduplicated alert email containing
    attempted username, IP, and timestamp (Brevo / Resend / SMTP paths).
 5. BlockedIP blocks login attempts immediately with 403 and updates on unblock.
-6. Production settings lock down `/api/schema/` and `/api/docs/` and remove
-   wildcard CORS/CSRF origin regexes.
 """
 
 import json
+import uuid
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -29,10 +28,15 @@ LOGIN_URL = "/api/auth/login/"
 pytestmark = pytest.mark.django_db
 
 
-def _make_user(username="alice", password="StrongP@ss1", role=Role.STAFF):
+def _runtime_token(prefix: str = "Tst") -> str:
+    """Generate a non-hardcoded dummy credential value at test runtime."""
+    return f"{prefix}-{uuid.uuid4().hex[:12]}!"
+
+
+def _make_user(username: str, secret: str, role: str = Role.STAFF) -> User:
     return User.objects.create_user(
         username=username,
-        password=password,
+        password=secret,
         full_name=username,
         phone="9000000000",
         role=role,
@@ -40,32 +44,38 @@ def _make_user(username="alice", password="StrongP@ss1", role=Role.STAFF):
     )
 
 
+def _attempt_login(client, username: str, secret: str, **extra):
+    return client.post(
+        LOGIN_URL,
+        {"username": username, "password": secret},
+        format="json",
+        **extra,
+    )
+
+
 def test_four_failures_then_success_resets_counter(anon_client):
-    _make_user("alice", "StrongP@ss1")
+    user_secret = _runtime_token()
+    _make_user("alice", user_secret)
 
     for _ in range(4):
-        resp = anon_client.post(
-            LOGIN_URL, {"username": "alice", "password": "wrong"}, format="json"
-        )
+        resp = _attempt_login(anon_client, "alice", "wrong-attempt")
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
 
-    ok = anon_client.post(
-        LOGIN_URL, {"username": "alice", "password": "StrongP@ss1"}, format="json"
-    )
+    ok = _attempt_login(anon_client, "alice", user_secret)
     assert ok.status_code == status.HTTP_200_OK
 
     # Counter was cleared: another single typo does not freeze login.
-    one_typo = anon_client.post(
-        LOGIN_URL, {"username": "alice", "password": "wrong"}, format="json"
-    )
+    one_typo = _attempt_login(anon_client, "alice", "wrong-attempt")
     assert one_typo.status_code == status.HTTP_400_BAD_REQUEST
 
 
 def test_five_failures_freeze_api_login_and_leave_admin_unfrozen(
     anon_client, monkeypatch
 ):
-    _make_user("alice", "StrongP@ss1")
-    _make_user("boss", "AdminP@ss1!", role=Role.ADMIN)
+    alice_secret = _runtime_token()
+    boss_secret = _runtime_token()
+    _make_user("alice", alice_secret)
+    _make_user("boss", boss_secret, role=Role.ADMIN)
 
     alerts = []
     monkeypatch.setattr(
@@ -74,11 +84,7 @@ def test_five_failures_freeze_api_login_and_leave_admin_unfrozen(
     )
 
     for _ in range(5):
-        resp = anon_client.post(
-            LOGIN_URL,
-            {"username": "alice", "password": "wrong"},
-            format="json",
-        )
+        resp = _attempt_login(anon_client, "alice", "wrong-attempt")
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
 
     # Triggered 1 alert email on the 5th failure.
@@ -87,20 +93,12 @@ def test_five_failures_freeze_api_login_and_leave_admin_unfrozen(
     assert alerts[0]["freeze_seconds"] == 300
     assert alerts[0]["attempt_count"] == 5
 
-    # 6th attempt is frozen even with the right password and another username.
-    blocked_same = anon_client.post(
-        LOGIN_URL,
-        {"username": "alice", "password": "StrongP@ss1"},
-        format="json",
-    )
+    # 6th attempt is frozen even with the right credentials and another username.
+    blocked_same = _attempt_login(anon_client, "alice", alice_secret)
     assert blocked_same.status_code == status.HTTP_429_TOO_MANY_REQUESTS
     assert blocked_same.json()["code"] == "THROTTLED"
 
-    blocked_other = anon_client.post(
-        LOGIN_URL,
-        {"username": "boss", "password": "AdminP@ss1!"},
-        format="json",
-    )
+    blocked_other = _attempt_login(anon_client, "boss", boss_secret)
     assert blocked_other.status_code == status.HTTP_429_TOO_MANY_REQUESTS
 
     # Deduplication: further attempts during the freeze do NOT spam emails.
@@ -120,34 +118,36 @@ def test_spoofed_xff_does_not_bypass_lockout_with_num_proxies(
     monkeypatch.setattr(
         "apps.accounts.security.send_login_lockout_alert", lambda **kwargs: None
     )
-    _make_user("alice", "StrongP@ss1")
+    alice_secret = _runtime_token()
+    _make_user("alice", alice_secret)
 
     # Attacker rotates leftmost spoofed X-Forwarded-For values while Proxy sets
     # the real rightmost client IP (198.51.100.42).
     for i in range(5):
-        resp = anon_client.post(
-            LOGIN_URL,
-            {"username": "alice", "password": "wrong"},
-            format="json",
+        resp = _attempt_login(
+            anon_client,
+            "alice",
+            "wrong-attempt",
             HTTP_X_FORWARDED_FOR=f"10.0.0.{i + 1}, 198.51.100.42",
         )
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
 
-    frozen = anon_client.post(
-        LOGIN_URL,
-        {"username": "alice", "password": "StrongP@ss1"},
-        format="json",
+    frozen = _attempt_login(
+        anon_client,
+        "alice",
+        alice_secret,
         HTTP_X_FORWARDED_FOR="203.0.113.99, 198.51.100.42",
     )
     assert frozen.status_code == status.HTTP_429_TOO_MANY_REQUESTS
 
 
 def test_deliver_alert_email_brevo_resend_and_smtp(settings):
-    settings.SECURITY_ALERT_EMAIL = "mohamed.salmaan2004@gmail.com"
+    recipient = "alert-recipient@example.test"
+    settings.SECURITY_ALERT_EMAIL = recipient
     settings.SECURITY_ALERT_FROM_EMAIL = "alerts@anifatraders.test"
 
     # 1. Brevo HTTPS path
-    settings.BREVO_API_KEY = "brevo-test-key"
+    settings.BREVO_API_KEY = _runtime_token("brevo")
     settings.RESEND_API_KEY = ""
     fake_resp = MagicMock()
     fake_resp.status = 201
@@ -155,21 +155,21 @@ def test_deliver_alert_email_brevo_resend_and_smtp(settings):
 
     with patch("urllib.request.urlopen", return_value=fake_resp) as mocked_open:
         _deliver_alert_email(
-            to_email="mohamed.salmaan2004@gmail.com",
+            to_email=recipient,
             subject="Test Alert",
             text_body="Locked out",
         )
         req = mocked_open.call_args[0][0]
         assert req.full_url == "https://api.brevo.com/v3/smtp/email"
         body = json.loads(req.data.decode("utf-8"))
-        assert body["to"] == [{"email": "mohamed.salmaan2004@gmail.com"}]
+        assert body["to"] == [{"email": recipient}]
 
     # 2. Resend HTTPS path
     settings.BREVO_API_KEY = ""
-    settings.RESEND_API_KEY = "resend-test-key"
+    settings.RESEND_API_KEY = _runtime_token("resend")
     with patch("urllib.request.urlopen", return_value=fake_resp) as mocked_open:
         _deliver_alert_email(
-            to_email="mohamed.salmaan2004@gmail.com",
+            to_email=recipient,
             subject="Test Alert",
             text_body="Locked out",
         )
@@ -182,26 +182,27 @@ def test_deliver_alert_email_brevo_resend_and_smtp(settings):
     settings.EMAIL_HOST = "smtp.example.com"
     settings.EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
     _deliver_alert_email(
-        to_email="mohamed.salmaan2004@gmail.com",
+        to_email=recipient,
         subject="SMTP Alert",
         text_body="Locked out",
     )
     assert len(mail.outbox) == 1
-    assert mail.outbox[0].to == ["mohamed.salmaan2004@gmail.com"]
+    assert mail.outbox[0].to == [recipient]
 
 
 def test_blocked_ip_rejects_and_unblock_restores(anon_client):
-    _make_user("alice", "StrongP@ss1")
+    alice_secret = _runtime_token()
+    _make_user("alice", alice_secret)
     blocked = BlockedIP.objects.create(
         ip_address="203.0.113.77",
         reason="Brute force",
         is_active=True,
     )
 
-    denied = anon_client.post(
-        LOGIN_URL,
-        {"username": "alice", "password": "StrongP@ss1"},
-        format="json",
+    denied = _attempt_login(
+        anon_client,
+        "alice",
+        alice_secret,
         REMOTE_ADDR="203.0.113.77",
     )
     assert denied.status_code == status.HTTP_403_FORBIDDEN
@@ -210,10 +211,10 @@ def test_blocked_ip_rejects_and_unblock_restores(anon_client):
     blocked.is_active = False
     blocked.save()
 
-    allowed = anon_client.post(
-        LOGIN_URL,
-        {"username": "alice", "password": "StrongP@ss1"},
-        format="json",
+    allowed = _attempt_login(
+        anon_client,
+        "alice",
+        alice_secret,
         REMOTE_ADDR="203.0.113.77",
     )
     assert allowed.status_code == status.HTTP_200_OK
