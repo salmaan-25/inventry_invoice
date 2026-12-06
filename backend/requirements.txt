@@ -6,6 +6,10 @@ psycopg[binary]>=3.1,<4.0
 # Environment
 python-dotenv>=1.0,<2.0
 
+# Redis cache & sessions (Render Key Value)
+django-redis>=5.4,<6.0
+redis>=5.0,<6.0
+
 # API documentation
 drf-spectacular>=0.27,<1.0
 

@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import Optional
 
 from django.contrib.auth import get_user_model
+from apps.common.constants import resolve_payment_method_from_terms
 from apps.other_income.models import OtherIncome, IncomeCategory
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,9 @@ def sync_invoice_advance_income(invoice, user=None) -> Optional[OtherIncome]:
 
     inv_label = invoice.invoice_number or str(invoice.id)
     cust_name = invoice.customer.name if invoice.customer else "Customer"
+    payment_method = resolve_payment_method_from_terms(
+        getattr(invoice, "payment_terms", "")
+    )
 
     income, _ = OtherIncome.objects.update_or_create(
         reference=ref_tag,
@@ -53,7 +57,7 @@ def sync_invoice_advance_income(invoice, user=None) -> Optional[OtherIncome]:
             "category": category,
             "description": f"Advance payment for Invoice #{inv_label}",
             "amount": adv,
-            "payment_method": "CASH",
+            "payment_method": payment_method,
             "received_from": cust_name,
             "recorded_by": rec_user,
         },

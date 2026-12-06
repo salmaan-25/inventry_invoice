@@ -51,6 +51,16 @@ class StockMovement(models.Model):
         ordering = ["-created_at", "-id"]
         verbose_name = "Stock Movement"
         verbose_name_plural = "Stock Movements"
+        indexes = [
+            models.Index(
+                fields=["-created_at", "-id"],
+                name="stock_created_id_idx",
+            ),
+            models.Index(
+                fields=["product", "-created_at"],
+                name="stock_product_created_idx",
+            ),
+        ]
         constraints = [
             models.CheckConstraint(
                 check=~Q(quantity_change=0),

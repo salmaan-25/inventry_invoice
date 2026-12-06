@@ -23,6 +23,7 @@ from django.db import transaction
 from django.db.models import Sum
 from rest_framework.exceptions import ValidationError
 
+from apps.common.cache import bump_namespaces
 from apps.common.constants import (
     STOCK_TRACKED_ITEM_TYPES,
     InvoiceStatus,
@@ -154,4 +155,9 @@ def create_challan(validated_data: dict, user) -> DeliveryChallan:
         user.id,
         invoice.id,
     )
+
+    # DeliveryChallanItem rows are bulk-created (no post_save signal), and the
+    # invoice's derived delivery status changes with them.
+    bump_namespaces("invoices", "delivery")
+
     return challan

@@ -22,10 +22,22 @@ ZERO_MONEY = Value(Decimal("0.00"), output_field=MONEY_FIELD)
 
 
 def annotate_invoice_paid(queryset):
-    """Attach `paid_amount` (sum of allocations) to an Invoice queryset."""
+    """
+    Attach `paid_amount` (sum of allocations) to an Invoice queryset.
+
+    A correlated subquery is used instead of ``Sum("allocations__amount")`` so
+    this annotation does not force a wide GROUP BY over every Invoice column.
+    That matters when it is combined with the delivery annotations.
+    """
+    allocation_totals = (
+        PaymentAllocation.objects.filter(invoice=OuterRef("pk"))
+        .values("invoice")
+        .annotate(total=Sum("amount"))
+        .values("total")
+    )
     return queryset.annotate(
         paid_amount=Coalesce(
-            Sum("allocations__amount"),
+            Subquery(allocation_totals, output_field=MONEY_FIELD),
             ZERO_MONEY,
             output_field=MONEY_FIELD,
         )

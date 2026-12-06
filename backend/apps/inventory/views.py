@@ -8,7 +8,9 @@ Endpoint:
 
 from rest_framework.exceptions import ValidationError
 from rest_framework.generics import ListAPIView
+from rest_framework.response import Response
 
+from apps.common.cache import cached_get, list_cache_suffix
 from apps.common.dates import parse_date_range
 from apps.common.pagination import StandardPagination
 from apps.common.permissions import IsAdminOrStaff
@@ -22,6 +24,22 @@ class StockMovementListView(ListAPIView):
     serializer_class = StockMovementSerializer
     permission_classes = [IsAdminOrStaff]
     pagination_class = StandardPagination
+    CACHE_TTL = 180
+
+    def list(self, request, *args, **kwargs):
+        data = cached_get(
+            ["products"],
+            list_cache_suffix(request),
+            self.CACHE_TTL,
+            lambda: self._list_payload(request),
+        )
+        return Response(data)
+
+    def _list_payload(self, request):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        serializer = self.get_serializer(page, many=True)
+        return self.get_paginated_response(serializer.data).data
 
     def get_queryset(self):
         qs = StockMovement.objects.select_related(

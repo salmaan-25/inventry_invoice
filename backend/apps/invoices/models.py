@@ -152,6 +152,17 @@ class Invoice(models.Model):
         ordering = ["-invoice_date", "-id"]
         verbose_name = "Invoice"
         verbose_name_plural = "Invoices"
+        indexes = [
+            models.Index(
+                fields=["status", "-invoice_date", "-id"],
+                name="inv_status_date_idx",
+            ),
+            models.Index(fields=["invoice_date"], name="inv_date_idx"),
+            models.Index(
+                fields=["status", "-issued_at"],
+                name="inv_status_issued_idx",
+            ),
+        ]
 
     def __str__(self) -> str:
         num = self.invoice_number or f"#{self.id}"

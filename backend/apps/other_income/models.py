@@ -60,6 +60,9 @@ class OtherIncome(models.Model):
         ordering = ["-date", "-id"]
         verbose_name = "Other Income"
         verbose_name_plural = "Other Incomes"
+        indexes = [
+            models.Index(fields=["-date", "-id"], name="income_date_id_idx"),
+        ]
 
     def __str__(self) -> str:
         return f"Other Income {self.id}: {self.category.name} — {self.amount}"

@@ -14,6 +14,7 @@ from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.common.cache import cached_get, list_cache_suffix
 from apps.common.dates import parse_date_range
 from apps.common.pagination import StandardPagination
 from apps.common.permissions import IsAdminOrStaff
@@ -33,8 +34,18 @@ class PaymentListCreateView(APIView):
     """
 
     permission_classes = [IsAdminOrStaff]
+    CACHE_TTL = 180
 
     def get(self, request):
+        data = cached_get(
+            ["payments"],
+            list_cache_suffix(request),
+            self.CACHE_TTL,
+            lambda: self._list_payload(request),
+        )
+        return Response(data)
+
+    def _list_payload(self, request):
         qs = Payment.objects.select_related("customer", "received_by").order_by(
             "-payment_date", "-id"
         )
@@ -63,7 +74,7 @@ class PaymentListCreateView(APIView):
         paginator = StandardPagination()
         page = paginator.paginate_queryset(qs, request)
         serializer = PaymentListSerializer(page, many=True)
-        return paginator.get_paginated_response(serializer.data)
+        return paginator.get_paginated_response(serializer.data).data
 
     def post(self, request):
         serializer = PaymentCreateSerializer(data=request.data)

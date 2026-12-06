@@ -23,6 +23,7 @@ from rest_framework.generics import (
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.common.cache import cached_get, list_cache_suffix
 from apps.common.constants import MovementType, STOCK_TRACKED_ITEM_TYPES
 from apps.common.pagination import StandardPagination
 from apps.common.permissions import IsAdminOrStaff
@@ -44,6 +45,22 @@ class UnitListView(ListAPIView):
     permission_classes = [IsAdminOrStaff]
     pagination_class = StandardPagination
     queryset = Unit.objects.order_by("name")
+    CACHE_TTL = 3600
+
+    def list(self, request, *args, **kwargs):
+        data = cached_get(
+            ["products"],
+            list_cache_suffix(request),
+            self.CACHE_TTL,
+            lambda: self._list_payload(request),
+        )
+        return Response(data)
+
+    def _list_payload(self, request):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        serializer = self.get_serializer(page, many=True)
+        return self.get_paginated_response(serializer.data).data
 
 
 class ProductListCreateView(ListCreateAPIView):
@@ -56,6 +73,22 @@ class ProductListCreateView(ListCreateAPIView):
     serializer_class = ProductSerializer
     permission_classes = [IsAdminOrStaff]
     pagination_class = StandardPagination
+    CACHE_TTL = 180
+
+    def list(self, request, *args, **kwargs):
+        data = cached_get(
+            ["products"],
+            list_cache_suffix(request),
+            self.CACHE_TTL,
+            lambda: self._list_payload(request),
+        )
+        return Response(data)
+
+    def _list_payload(self, request):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        serializer = self.get_serializer(page, many=True)
+        return self.get_paginated_response(serializer.data).data
 
     def get_queryset(self):
         qs = Product.objects.select_related("unit").order_by("name", "id")

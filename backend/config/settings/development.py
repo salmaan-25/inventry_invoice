@@ -8,6 +8,11 @@ from .base import *  # noqa: F401, F403
 
 DEBUG = True
 
+# Cache invalidation runs immediately in development/tests. The test database
+# wraps every test in an open transaction, so transaction.on_commit() callbacks
+# would otherwise never run until the test has finished.
+CACHE_INVALIDATE_IMMEDIATE = True
+
 # In development the OpenAPI schema and docs are public (no login needed).
 # Production overrides these to require authentication or disables the docs page.
 SPECTACULAR_SETTINGS["SERVE_PUBLIC"] = True  # noqa: F405

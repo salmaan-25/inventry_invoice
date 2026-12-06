@@ -4,6 +4,8 @@ Application-wide constants — Section 3.2.
 Enum strings are upper-case snake_case as required by the spec.
 """
 
+import re
+
 from django.db import models
 
 
@@ -79,6 +81,34 @@ class PaymentMethod(models.TextChoices):
     UPI = "UPI", "UPI"
     BANK_TRANSFER = "BANK_TRANSFER", "Bank Transfer"
     CHEQUE = "CHEQUE", "Cheque"
+
+
+_UPI_RE = re.compile(r"\b(upi|gpay|g[- ]?pay|phone\s?pe|paytm|bhim)\b", re.IGNORECASE)
+_CHEQUE_RE = re.compile(r"\b(cheque|check)\b", re.IGNORECASE)
+_BANK_RE = re.compile(
+    r"\b(bank_transfer|bank|neft|rtgs|imps|transfer)\b", re.IGNORECASE
+)
+
+
+def resolve_payment_method_from_terms(payment_terms: str | None) -> str:
+    """
+    Normalize free-text invoice `payment_terms` (e.g. 'UPI', 'UPI (Baroda Bank)',
+    'Bank Transfer', 'NEFT', 'Cheque', 'Cash') to a `PaymentMethod` value.
+
+    UPI keywords are checked before bank keywords so strings like
+    'UPI (Baroda Bank)' resolve to UPI rather than BANK_TRANSFER.
+    Unrecognized terms (e.g. '30 Days') fall back to CASH.
+    """
+    text = (payment_terms or "").strip()
+    if not text:
+        return PaymentMethod.CASH
+    if _UPI_RE.search(text):
+        return PaymentMethod.UPI
+    if _CHEQUE_RE.search(text):
+        return PaymentMethod.CHEQUE
+    if _BANK_RE.search(text):
+        return PaymentMethod.BANK_TRANSFER
+    return PaymentMethod.CASH
 
 
 # ---------------------------------------------------------------------------

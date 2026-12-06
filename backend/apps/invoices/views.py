@@ -23,6 +23,7 @@ from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.common.cache import cached_get, list_cache_suffix
 from apps.common.constants import (
     STOCK_TRACKED_ITEM_TYPES,
     DeliveryStatus,
@@ -70,15 +71,25 @@ class InvoiceListCreateView(APIView):
     """
 
     permission_classes = [IsAdminOrStaff]
+    CACHE_TTL = 180
 
     def get(self, request):
+        data = cached_get(
+            ["invoices"],
+            list_cache_suffix(request),
+            self.CACHE_TTL,
+            lambda: self._list_payload(request),
+        )
+        return Response(data)
+
+    def _list_payload(self, request):
+        # InvoiceListSerializer never renders `items`, so prefetching them
+        # only adds a wasted query per page.
         qs = annotate_invoice_delivery(
             annotate_invoice_paid(
                 Invoice.objects.select_related(
                     "customer", "created_by", "issued_by"
-                )
-                .prefetch_related("items")
-                .order_by("-invoice_date", "-id")
+                ).order_by("-invoice_date", "-id")
             )
         )
 
@@ -133,7 +144,7 @@ class InvoiceListCreateView(APIView):
         paginator = StandardPagination()
         page = paginator.paginate_queryset(qs, request)
         serializer = InvoiceListSerializer(page, many=True)
-        return paginator.get_paginated_response(serializer.data)
+        return paginator.get_paginated_response(serializer.data).data
 
     @transaction.atomic
     def post(self, request):

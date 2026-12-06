@@ -48,6 +48,7 @@ from apps.accounts.serializers import (
     UserReadSerializer,
 )
 from apps.accounts.services import deactivate_user_sessions, login_user, logout_user, set_user_password
+from apps.common.cache import cached_get, list_cache_suffix
 from apps.common.pagination import StandardPagination
 from apps.common.permissions import IsAdmin, IsAdminOrStaff
 
@@ -159,8 +160,18 @@ class StaffListCreateView(APIView):
     """
 
     permission_classes = [IsAdminOrStaff]
+    CACHE_TTL = 300
 
     def get(self, request, *args, **kwargs):
+        data = cached_get(
+            ["staff"],
+            list_cache_suffix(request),
+            self.CACHE_TTL,
+            lambda: self._list_payload(request),
+        )
+        return Response(data)
+
+    def _list_payload(self, request):
         qs = Employee.objects.all()
 
         search = request.query_params.get("search", "").strip()
@@ -173,12 +184,12 @@ class StaffListCreateView(APIView):
 
         if request.query_params.get("all") in ("true", "1"):
             serializer = EmployeeSerializer(qs, many=True)
-            return Response({"count": qs.count(), "results": serializer.data})
+            return {"count": qs.count(), "results": serializer.data}
 
         paginator = StandardPagination()
         page = paginator.paginate_queryset(qs, request)
         serializer = EmployeeSerializer(page, many=True)
-        return paginator.get_paginated_response(serializer.data)
+        return paginator.get_paginated_response(serializer.data).data
 
     def post(self, request, *args, **kwargs):
         serializer = EmployeeSerializer(data=request.data)

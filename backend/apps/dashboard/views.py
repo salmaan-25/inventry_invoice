@@ -3,21 +3,36 @@ Dashboard views — Phase 10.
 
 Provides a single endpoint returning all dashboard figures:
   GET /api/dashboard/
+
+The response is cached for five minutes per calendar day. Cache keys include
+the dashboard namespace version, which every Invoice, Payment, Product,
+Expense and OtherIncome mutation bumps automatically, so mutations are
+reflected immediately.
 """
 
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.db.models import Count, DecimalField, F, Sum, Value as Value_expr
+from django.db.models import (
+    Count,
+    DecimalField,
+    F,
+    Q,
+    Sum,
+    Value as Value_expr,
+)
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.common.cache import cached_get
+from apps.common.constants import InvoiceStatus
 from apps.invoices.models import Invoice
 from apps.invoices.serializers import _invoice_payment_status
 from apps.payments.models import Payment
+from apps.payments.selectors import annotate_invoice_paid
 from apps.products.models import Product
 from apps.expenses.models import Expense
 from apps.other_income.models import OtherIncome
@@ -28,9 +43,9 @@ def _today_kolkata():
     return timezone.localdate()
 
 
-def _this_month_start_end():
-    """Return (month_start, month_end) for the calendar month of today."""
-    today = _today_kolkata()
+def _this_month_start_end(today: date | None = None):
+    """Return (month_start, month_end) for the calendar month of ``today``."""
+    today = today or _today_kolkata()
     month_start = today.replace(day=1)
     # last day of month
     if today.month == 12:
@@ -51,37 +66,73 @@ class DashboardAPIView(APIView):
     Anonymous access is allowed (per Phase 10 spec: ``| Any |``).
     """
 
+    CACHE_TTL = 300
+
     def get(self, request):
         today = _today_kolkata()
-        month_start, month_end = _this_month_start_end()
+        response_data = cached_get(
+            ["dashboard"],
+            f"as_of:{today.isoformat()}",
+            self.CACHE_TTL,
+            lambda: self._build_dashboard(today),
+        )
+        return Response(response_data)
+
+    def _build_dashboard(self, today: date) -> dict:
+        month_start, month_end = _this_month_start_end(today)
 
         _money_zero = Value_expr(Decimal("0.00"), output_field=DecimalField())
 
-        # ---- today_sales ----
-        # sum of grand_total of ISSUED invoices with invoice_date = today
-        today_sales = (
-            Invoice.objects.filter(
-                status="ISSUED", invoice_date=today,
-            )
-            .aggregate(total=Coalesce(Sum("grand_total"), _money_zero))
-            ["total"]
+        # ---- sales / outstanding ----
+        # One conditional aggregate replaces three separate Invoice queries.
+        invoice_totals = Invoice.objects.aggregate(
+            today_sales=Coalesce(
+                Sum(
+                    "grand_total",
+                    filter=Q(
+                        status=InvoiceStatus.ISSUED,
+                        invoice_date=today,
+                    ),
+                ),
+                _money_zero,
+                output_field=DecimalField(),
+            ),
+            month_sales_amount=Coalesce(
+                Sum(
+                    "grand_total",
+                    filter=Q(
+                        status=InvoiceStatus.ISSUED,
+                        invoice_date__gte=month_start,
+                        invoice_date__lte=month_end,
+                    ),
+                ),
+                _money_zero,
+                output_field=DecimalField(),
+            ),
+            month_sales_count=Count(
+                "id",
+                filter=Q(
+                    status=InvoiceStatus.ISSUED,
+                    invoice_date__gte=month_start,
+                    invoice_date__lte=month_end,
+                ),
+            ),
+            # Proxy: sum of grand_total for ISSUED invoices.
+            # (Full payment-offset computation is deferred to a future phase.)
+            outstanding_amount=Coalesce(
+                Sum(
+                    "grand_total",
+                    filter=Q(status=InvoiceStatus.ISSUED),
+                ),
+                _money_zero,
+                output_field=DecimalField(),
+            ),
         )
 
-        # ---- month_sales ----
-        # sum and count of ISSUED invoices with invoice_date in this month
-        month_sales_result = (
-            Invoice.objects.filter(
-                status="ISSUED",
-                invoice_date__gte=month_start,
-                invoice_date__lte=month_end,
-            )
-            .aggregate(
-                amount=Coalesce(Sum("grand_total"), _money_zero),
-                count=Count("id"),
-            )
-        )
-        month_sales_amount = month_sales_result["amount"]
-        month_sales_count = month_sales_result["count"]
+        today_sales = invoice_totals["today_sales"]
+        month_sales_amount = invoice_totals["month_sales_amount"]
+        month_sales_count = invoice_totals["month_sales_count"]
+        outstanding_amount = invoice_totals["outstanding_amount"]
 
         # ---- month_payments_received ----
         # sum of payments with payment_date in this month
@@ -93,15 +144,6 @@ class DashboardAPIView(APIView):
             ["total"]
         )
 
-        # ---- outstanding_amount ----
-        # Proxy: sum of grand_total for ISSUED invoices.
-        # (Full payment-offset computation is deferred to a future phase.)
-        outstanding_amount = (
-            Invoice.objects.filter(status="ISSUED")
-            .aggregate(total=Coalesce(Sum("grand_total"), _money_zero))
-            ["total"]
-        )
-
         # ---- stock ----
         # count of active Goods/Goods-Hardware products, and how many are low-stock
         stock_qs = Product.objects.filter(
@@ -109,9 +151,6 @@ class DashboardAPIView(APIView):
             item_type__in=["GOODS", "GOODS_HARDWARE"],
         )
         tracked_product_count = stock_qs.count()
-        low_stock_count = stock_qs.filter(
-            current_stock__lte=F("reorder_level"),
-        ).count()
 
         # ---- open_challans_to_dispatch ----
         # Placeholder: delivery challan dispatch-status tracking not yet implemented in V1.
@@ -136,12 +175,13 @@ class DashboardAPIView(APIView):
         )
 
         # ---- recent_invoices ----
-        # last 5 issued invoices (by issued_at)
-        recent_invoices = (
-            Invoice.objects.filter(status="ISSUED")
+        # last 5 issued invoices (by issued_at); paid_amount is annotated so
+        # the serializer does not issue one aggregate query per row.
+        recent_invoices = annotate_invoice_paid(
+            Invoice.objects.filter(status=InvoiceStatus.ISSUED)
             .select_related("customer")
-            .order_by("-issued_at")[:5]
-        )
+            .order_by("-issued_at")
+        )[:5]
 
         recent_invoices_data = []
         for inv in recent_invoices:
@@ -155,8 +195,12 @@ class DashboardAPIView(APIView):
             })
 
         # ---- low_stock_products ----
+        low_stock_qs = stock_qs.filter(
+            current_stock__lte=F("reorder_level"),
+        ).select_related("unit")
+
         low_stock_products = []
-        for p in stock_qs.filter(current_stock__lte=F("reorder_level")):
+        for p in low_stock_qs:
             low_stock_products.append({
                 "id": p.id,
                 "name": p.name,
@@ -166,8 +210,10 @@ class DashboardAPIView(APIView):
             })
         # Sort by current_stock ascending (lowest stock first)
         low_stock_products.sort(key=lambda x: float(x["current_stock"]))
+        # Derived from the already-fetched rows instead of a second COUNT(*).
+        low_stock_count = len(low_stock_products)
 
-        response_data = {
+        return {
             "as_of": today.isoformat(),
             "today_sales": str(today_sales),
             "month_sales": {
@@ -186,5 +232,3 @@ class DashboardAPIView(APIView):
             "recent_invoices": recent_invoices_data,
             "low_stock_products": low_stock_products,
         }
-
-        return Response(response_data)

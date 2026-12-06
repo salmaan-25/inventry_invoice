@@ -24,6 +24,7 @@ from typing import List
 from django.db import transaction
 from django.utils import timezone
 
+from apps.common.cache import bump_namespaces
 from apps.common.constants import InvoiceStatus, ItemType
 from apps.common.decimals import format_money, format_quantity, to_decimal
 from apps.common.exceptions import InvalidStateError
@@ -171,17 +172,25 @@ def sync_invoice_advance_payment(invoice: Invoice, user) -> None:
     Keeps customer balance, open invoices, and payment ledger perfectly aligned.
     """
     from apps.payments.models import Payment, PaymentAllocation
-    from apps.common.constants import PaymentMethod
+    from apps.common.constants import resolve_payment_method_from_terms
 
     adv = invoice.advance_amount or Decimal("0.00")
     ref_tag = f"ADVANCE-INV-{invoice.id}"
     existing_payment = Payment.objects.filter(reference=ref_tag).first()
 
     if adv > 0:
+        payment_method = resolve_payment_method_from_terms(
+            getattr(invoice, "payment_terms", "")
+        )
+        note = f"Advance payment for invoice #{invoice.invoice_number or invoice.id}"
         if existing_payment:
             existing_payment.amount = adv
             existing_payment.payment_date = invoice.invoice_date
-            existing_payment.save(update_fields=["amount", "payment_date"])
+            existing_payment.method = payment_method
+            existing_payment.note = note
+            existing_payment.save(
+                update_fields=["amount", "payment_date", "method", "note"]
+            )
             alloc = existing_payment.allocations.filter(invoice=invoice).first()
             if alloc:
                 alloc.amount = adv
@@ -193,9 +202,9 @@ def sync_invoice_advance_payment(invoice: Invoice, user) -> None:
                 customer=invoice.customer,
                 payment_date=invoice.invoice_date,
                 amount=adv,
-                method=PaymentMethod.CASH,
+                method=payment_method,
                 reference=ref_tag,
-                note=f"Advance payment for invoice #{invoice.invoice_number or invoice.id}",
+                note=note,
                 received_by=user or invoice.created_by,
             )
             PaymentAllocation.objects.create(payment=payment, invoice=invoice, amount=adv)
@@ -357,6 +366,11 @@ def issue_invoice(invoice_id: int, user) -> Invoice:
     ])
 
     sync_invoice_advance_payment(invoice, user)
+
+    # The advance sync may bulk-create allocations; make sure every derived
+    # invoice/customer/dashboard value is refreshed even though this service
+    # also emits post_save signals for the invoice itself.
+    bump_namespaces("dashboard", "invoices", "customers", "payments")
 
     logger.info("Invoice %d issued by user %d", invoice.id, user.id)
     return invoice

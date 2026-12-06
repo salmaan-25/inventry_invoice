@@ -50,6 +50,12 @@ class Payment(models.Model):
         ordering = ["-payment_date", "-id"]
         verbose_name = "Payment"
         verbose_name_plural = "Payments"
+        indexes = [
+            models.Index(
+                fields=["-payment_date", "-id"],
+                name="pay_date_id_idx",
+            ),
+        ]
         constraints = [
             models.CheckConstraint(
                 check=Q(amount__gt=0),

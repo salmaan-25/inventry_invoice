@@ -109,6 +109,7 @@ except ImportError:
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",        # must be first
     "django.middleware.security.SecurityMiddleware",
+    "django.middleware.gzip.GZipMiddleware",
     *(["whitenoise.middleware.WhiteNoiseMiddleware"] if HAS_WHITENOISE else []),
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -206,6 +207,55 @@ else:
         }
     }
 
+# Persistent database connections. Local development and CI default to 0
+# (close after each request) so test teardown is unaffected. Production
+# overrides the default to a short-lived persistent pool (see production.py).
+DB_CONN_MAX_AGE = int(os.environ.get("DB_CONN_MAX_AGE", "0"))
+for _db_config in DATABASES.values():
+    _db_config["CONN_MAX_AGE"] = DB_CONN_MAX_AGE
+    _db_config["CONN_HEALTH_CHECKS"] = True
+
+# ---------------------------------------------------------------------------
+# Cache & sessions (Redis in production, in-process fallback everywhere else)
+# ---------------------------------------------------------------------------
+
+REDIS_URL = os.environ.get("REDIS_URL", "").strip()
+
+# Cache invalidation normally waits for transaction.on_commit() so readers can
+# never cache uncommitted financial/stock data. Development tests wrap every
+# test in an open transaction, so they set this to True to exercise the real
+# invalidation paths immediately.
+CACHE_INVALIDATE_IMMEDIATE = False
+
+if REDIS_URL:
+    CACHES = {
+        "default": {
+            "BACKEND": "django_redis.cache.RedisCache",
+            "LOCATION": REDIS_URL,
+            "OPTIONS": {
+                "CLIENT_CLASS": "django_redis.client.DefaultClient",
+                "SOCKET_CONNECT_TIMEOUT": 2,
+                "SOCKET_TIMEOUT": 2,
+                # Fail open: a Redis blip falls back to Postgres instead of
+                # turning API requests into HTTP 500s.
+                "IGNORE_EXCEPTIONS": True,
+                "CONNECTION_POOL_KWARGS": {
+                    "max_connections": 50,
+                    "retry_on_timeout": True,
+                },
+            },
+            "KEY_PREFIX": "anifa_erp",
+            "TIMEOUT": 300,
+        }
+    }
+else:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "anifa-erp-locmem",
+        }
+    }
+
 # ---------------------------------------------------------------------------
 # Localisation and timezone
 # ---------------------------------------------------------------------------
@@ -270,7 +320,13 @@ AUTH_PASSWORD_VALIDATORS = [
 # Session
 # ---------------------------------------------------------------------------
 
-SESSION_ENGINE = "django.contrib.sessions.backends.db"
+# With Redis available, sessions are read from the cache and persisted to the
+# database (cached_db). Locally/CI the plain database backend is used.
+SESSION_ENGINE = (
+    "django.contrib.sessions.backends.cached_db"
+    if REDIS_URL
+    else "django.contrib.sessions.backends.db"
+)
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 

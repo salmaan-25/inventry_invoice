@@ -39,6 +39,12 @@ class DeliveryChallan(models.Model):
         ordering = ["-delivery_date", "-id"]
         verbose_name = "Delivery Challan"
         verbose_name_plural = "Delivery Challans"
+        indexes = [
+            models.Index(
+                fields=["-delivery_date", "-id"],
+                name="challan_date_id_idx",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"Challan #{self.id} — Invoice #{self.invoice_id}"
