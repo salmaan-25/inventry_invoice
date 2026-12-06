@@ -116,3 +116,25 @@ class Employee(models.Model):
     def __str__(self) -> str:
         return f"{self.name} ({self.employee_id})"
 
+
+class BlockedIP(models.Model):
+    """
+    IP address explicitly blocked by an administrator from logging into the API.
+    """
+
+    ip_address = models.GenericIPAddressField(unique=True)
+    reason = models.CharField(max_length=255, blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = models.Manager()
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "Blocked IP"
+        verbose_name_plural = "Blocked IPs"
+
+    def __str__(self) -> str:
+        status_label = "Blocked" if self.is_active else "Inactive"
+        return f"{self.ip_address} ({status_label})"
+

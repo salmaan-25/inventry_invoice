@@ -403,11 +403,42 @@ REST_FRAMEWORK = {
     # Throttle rates
     "DEFAULT_THROTTLE_CLASSES": [],
     "DEFAULT_THROTTLE_RATES": {
-        "login": "5/min",
+        "login": "30/min",
     },
     # OpenAPI schema class.
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
 }
+
+# ---------------------------------------------------------------------------
+# Login freeze & security alert configuration
+# ---------------------------------------------------------------------------
+
+LOGIN_MAX_FAILED_ATTEMPTS = int(os.environ.get("LOGIN_MAX_FAILED_ATTEMPTS", "5"))
+LOGIN_FREEZE_SECONDS = int(os.environ.get("LOGIN_FREEZE_SECONDS", "300"))
+LOGIN_FAILURE_WINDOW_SECONDS = int(
+    os.environ.get("LOGIN_FAILURE_WINDOW_SECONDS", "600")
+)
+LOGIN_GLOBAL_FREEZE_ON_LOCKOUT = (
+    os.environ.get("LOGIN_GLOBAL_FREEZE_ON_LOCKOUT", "True").lower()
+    in ("1", "true", "yes")
+)
+
+SECURITY_ALERT_EMAIL = os.environ.get(
+    "SECURITY_ALERT_EMAIL", "mohamed.salmaan2004@gmail.com"
+).strip()
+SECURITY_ALERT_FROM_EMAIL = os.environ.get("SECURITY_ALERT_FROM_EMAIL", "").strip()
+BREVO_API_KEY = os.environ.get("BREVO_API_KEY", "").strip()
+RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "").strip()
+
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip()
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
+EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "True").lower() in ("1", "true", "yes")
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "").strip()
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "").strip()
+DEFAULT_FROM_EMAIL = os.environ.get(
+    "DEFAULT_FROM_EMAIL",
+    SECURITY_ALERT_FROM_EMAIL or "noreply@anifatraders.local",
+)
 
 # ---------------------------------------------------------------------------
 # drf-spectacular (OpenAPI)

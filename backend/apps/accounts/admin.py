@@ -1,7 +1,15 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 
-from apps.accounts.models import User, Employee
+from apps.accounts.models import BlockedIP, Employee, User
+
+
+@admin.register(BlockedIP)
+class BlockedIPAdmin(admin.ModelAdmin):
+    list_display = ("ip_address", "is_active", "reason", "created_at")
+    list_filter = ("is_active",)
+    search_fields = ("ip_address", "reason")
+    ordering = ("-created_at",)
 
 
 @admin.register(Employee)

@@ -47,6 +47,11 @@ from apps.accounts.serializers import (
     StaffUpdateSerializer,
     UserReadSerializer,
 )
+from apps.accounts.security import (
+    check_login_allowed,
+    clear_login_failures,
+    record_failed_login,
+)
 from apps.accounts.services import deactivate_user_sessions, login_user, logout_user, set_user_password
 from apps.common.cache import cached_get, list_cache_suffix
 from apps.common.pagination import StandardPagination
@@ -93,7 +98,8 @@ class LoginView(APIView):
     Returns: the authenticated user object (Section 3 response shape).
     Sets session cookie.
 
-    Rate-limited: 5 attempts per minute per IP.
+    Rate-limited and protected against brute force: 5 failed attempts trigger
+    a 5-minute login freeze and an owner security alert email.
     Generic error message on failure — does not reveal whether username exists.
     """
 
@@ -102,9 +108,22 @@ class LoginView(APIView):
     throttle_classes = [LoginRateThrottle]
 
     def post(self, request, *args, **kwargs):
+        username = (
+            request.data.get("username", "")
+            if hasattr(request.data, "get")
+            else ""
+        )
+        check_login_allowed(request, username)
+
         serializer = LoginSerializer(data=request.data, context={"request": request})
-        serializer.is_valid(raise_exception=True)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except ValidationError:
+            record_failed_login(request, username)
+            raise
+
         user = serializer.validated_data["user"]
+        clear_login_failures(request, username)
         login_user(request, user)
         return Response(UserReadSerializer(user).data, status=status.HTTP_200_OK)
 
